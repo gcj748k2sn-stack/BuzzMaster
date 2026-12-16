@@ -282,7 +282,7 @@ final class AppTests: XCTestCase {
         _ = events.handle(event)
     }
 
-    private func render(_ path: String, _ page: Int?) -> Picture? {
+    private func render(_ path: String, _ page: Int?) -> SlidePicture? {
         for _ in 0..<40 {
             if let picture = model.large.picture(path, page: page, size: CGSize(width: 800, height: 800)) { return picture }
             wait(0.05)

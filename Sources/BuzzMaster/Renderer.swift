@@ -3,7 +3,7 @@ import BuzzMasterCore
 import ImageIO
 
 /// A drawn slide, or the reason why it cannot be shown.
-enum Picture: @unchecked Sendable {
+enum SlidePicture: @unchecked Sendable {
     case image(CGImage)
     case problem(String)
 }
@@ -14,7 +14,7 @@ enum Picture: @unchecked Sendable {
 /// nil. When it is ready, `version` changes and the views ask again.
 @MainActor
 final class Renderer: ObservableObject {
-    static let imageTypes: Set<String> = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "heic"]
+    nonisolated static let imageTypes: Set<String> = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "heic"]
 
     @Published private(set) var version = 0
 
@@ -27,7 +27,7 @@ final class Renderer: ObservableObject {
     }
 
     private let limit: Int
-    private var ready: [Key: Picture] = [:]
+    private var ready: [Key: SlidePicture] = [:]
     private var order: [Key] = []  // oldest first
     private var waiting: Set<Key> = []
     private let worker = PictureWorker()
@@ -43,7 +43,7 @@ final class Renderer: ObservableObject {
     }
 
     /// `size` is in pixels, not points.
-    func picture(_ path: String, page: Int?, size: CGSize) -> Picture? {
+    func picture(_ path: String, page: Int?, size: CGSize) -> SlidePicture? {
         let key = Key(path: path, page: page, width: Int(size.width), height: Int(size.height), stamp: Self.stamp(path))
         guard key.width > 0, key.height > 0 else { return nil }
         if let picture = ready[key] { return picture }
@@ -54,7 +54,7 @@ final class Renderer: ObservableObject {
         return nil
     }
 
-    private func finish(_ key: Key, _ picture: Picture) {
+    private func finish(_ key: Key, _ picture: SlidePicture) {
         waiting.remove(key)
         ready[key] = picture
         order.append(key)
@@ -76,7 +76,7 @@ final class Renderer: ObservableObject {
 final class PictureWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "BuzzMaster.pictures", qos: .userInitiated)
 
-    func draw(path: String, page: Int?, width: Int, height: Int, done: @escaping @Sendable (Picture) -> Void) {
+    func draw(path: String, page: Int?, width: Int, height: Int, done: @escaping @Sendable (SlidePicture) -> Void) {
         queue.async {
             let box = CGSize(width: width, height: height)
             done(page.map { Self.pdf(path, page: $0, box: box) } ?? Self.image(path, box: box))
@@ -104,7 +104,7 @@ final class PictureWorker: @unchecked Sendable {
 
     struct OpenProblem: Error { let text: String }
 
-    private static func pdf(_ path: String, page number: Int, box: CGSize) -> Picture {
+    private static func pdf(_ path: String, page number: Int, box: CGSize) -> SlidePicture {
         let document: CGPDFDocument
         switch open(path) {
         case .success(let opened): document = opened
@@ -136,7 +136,7 @@ final class PictureWorker: @unchecked Sendable {
         return .image(image)
     }
 
-    private static func image(_ path: String, box: CGSize) -> Picture {
+    private static func image(_ path: String, box: CGSize) -> SlidePicture {
         guard FileManager.default.fileExists(atPath: path) else {
             return .problem("File not found: \(name(path))")
         }
