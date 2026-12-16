@@ -11,7 +11,7 @@ the beamer window and the USB receiver come next.
     ./build.sh
 
 Needs Apple's Command Line Tools (`xcode-select --install`). The app ends up in `dist`.
-GitHub also builds it after every change: Actions, newest run, BuzzMaster.
+GitHub also builds it after every change and keeps the newest `BuzzMaster.zip` on the branch `build-output`.
 
 ## Use
 
