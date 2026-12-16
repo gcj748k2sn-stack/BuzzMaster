@@ -1,0 +1,301 @@
+import BuzzMasterCore
+import SwiftUI
+
+struct SlidesView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                TopBar(model: model)
+                Divider().overlay(Color.line)
+                PreviewArea(model: model, renderer: model.large)
+                Divider().overlay(Color.line)
+                Strip(model: model)
+                Divider().overlay(Color.line)
+                Timeline(model: model, renderer: model.thumbs)
+                    .frame(height: 190)
+            }
+            Divider().overlay(Color.line)
+            Panel(model: model)
+                .frame(width: 250)
+        }
+    }
+}
+
+struct TopBar: View {
+    @ObservedObject var model: AppModel
+    @State private var draft = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        HStack(spacing: 20) {
+            TextField("Title", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 17, weight: .bold))
+                .focused($typing)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(typing ? Color.buzzRed : .clear)
+                )
+                .help("Click to rename the show")
+                .onSubmit { typing = false }
+            Button("▶  Start") {}
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(true)
+                .help("Live mode comes with step 5")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 18)
+        .frame(height: 54)
+        .onAppear {
+            draft = model.show.title
+            startTypingIfWanted()
+        }
+        .onChange(of: draft) { text in
+            // Saved while typing, so nothing is lost when another show is opened.
+            if typing { model.rename(to: text) }
+        }
+        .onChange(of: typing) { now in
+            if !now { draft = model.show.title }
+        }
+        .onChange(of: model.show.id) { _ in draft = model.show.title }
+        .onChange(of: model.editingTitle) { _ in startTypingIfWanted() }
+    }
+
+    /// After "New show" the title is ready to be typed.
+    private func startTypingIfWanted() {
+        guard model.editingTitle else { return }
+        DispatchQueue.main.async {
+            model.editingTitle = false
+            typing = true
+        }
+    }
+}
+
+struct PreviewArea: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var renderer: Renderer
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        GeometryReader { space in
+            let area = CGSize(width: max(space.size.width - 52, 1), height: max(space.size.height - 80, 1))
+            content(pixels: CGSize(width: area.width * scale, height: area.height * scale))
+                .frame(width: area.width, height: area.height)
+                .position(x: space.size.width / 2, y: 54 + area.height / 2)
+        }
+        .background(Color.stage)
+        .overlay(alignment: .topLeading) {
+            Picker("Preview", selection: $model.previewChoice) {
+                ForEach(AppModel.PreviewChoice.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .padding(.leading, 14)
+            .padding(.top, 14)
+        }
+    }
+
+    @ViewBuilder
+    private func content(pixels: CGSize) -> some View {
+        if let slide = model.previewed {
+            // Draw the neighbors as well, so the next slide is there at once.
+            let _ = prepareNeighbors(pixels)
+            switch renderer.picture(model.show.path(of: slide), page: slide.page, size: pixels) {
+            case .image(let image): Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+            case .problem(let text): note(text)
+            case nil: Color.clear
+            }
+        } else if model.deck.slides.isEmpty {
+            note("Link a folder under Sources,\nthen drag a PDF or images into the timeline.")
+        } else {
+            note("This is the last slide.")
+        }
+    }
+
+    private func prepareNeighbors(_ pixels: CGSize) {
+        guard let current = model.deck.current else { return }
+        for index in [current + 1, current + 2, current - 1] where model.deck.slides.indices.contains(index) {
+            let slide = model.deck.slides[index]
+            _ = renderer.picture(model.show.path(of: slide), page: slide.page, size: pixels)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 16))
+            .foregroundColor(.quiet)
+            .multilineTextAlignment(.center)
+    }
+}
+
+/// The thin line between preview and timeline.
+struct Strip: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 44) {
+            arrow("←", "Previous slide", by: -1).disabled(!model.deck.hasPrevious)
+            arrow("→", "Next slide", by: 1).disabled(!model.deck.hasNext)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 36)
+    }
+
+    private func arrow(_ key: String, _ text: String, by step: Int) -> some View {
+        Button { model.step(step) } label: {
+            HStack(spacing: 8) {
+                Text(key)
+                    .fontWeight(.semibold)
+                    .frame(width: 30, height: 20)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.lineStrong))
+                Text(text)
+                    .font(.system(size: 13))
+                    .foregroundColor(.quiet)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Panel C with its two tabs.
+struct Panel: View {
+    @ObservedObject var model: AppModel
+    @State private var showsSources = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 0) {
+                tab("Sources", selected: showsSources) { showsSources = true }
+                tab("Buzzer settings", selected: !showsSources) { showsSources = false }
+            }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.stage))
+
+            if showsSources {
+                Button(model.show.folder == nil ? "Link Folder…" : "Change Folder…", action: chooseFolder)
+                    .buttonStyle(OutlineButtonStyle())
+                VStack(alignment: .leading, spacing: 4) {
+                    if let folder = model.show.folder {
+                        Text((folder as NSString).lastPathComponent).fontWeight(.semibold).help(folder)
+                    }
+                    Text(model.folderHint).font(.system(size: 13)).foregroundColor(.quiet)
+                }
+                FileTable(files: model.files) { model.add([$0], at: model.deck.slides.count) }
+            } else {
+                Text("Here you will drag the “Buzzers active” block onto the timeline (step 3).")
+                    .font(.system(size: 13))
+                    .foregroundColor(.quiet)
+                Spacer()
+            }
+        }
+        .padding(14)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(RowButtonStyle(
+                selected: selected, selectedFill: .white, radius: 6,
+                padding: EdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2), alignment: .center
+            ))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(selected ? .ink : .quiet)
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Link"
+        panel.message = "Choose the folder with your PDFs and images."
+        if let folder = model.show.folder { panel.directoryURL = URL(fileURLWithPath: folder) }
+        if panel.runModal() == .OK, let url = panel.url { model.link(folder: url.path) }
+    }
+}
+
+/// The files of the linked folder. One or several can be dragged into the timeline.
+struct FileTable: NSViewRepresentable {
+    let files: [String]
+    let add: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = NSTableView()
+        let column = NSTableColumn(identifier: .init("file"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = 34
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.style = .plain
+        table.backgroundColor = .white
+        table.allowsMultipleSelection = true
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.target = context.coordinator
+        table.doubleAction = #selector(Coordinator.doubleClicked(_:))
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.add = add
+        guard context.coordinator.files != files, let table = scroll.documentView as? NSTableView else { return }
+        context.coordinator.files = files
+        table.reloadData()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        var files: [String] = []
+        var add: (String) -> Void = { _ in }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { files.count }
+
+        func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+            let path = files[row]
+            let label = NSTextField(labelWithString: (path as NSString).lastPathComponent)
+            label.font = .systemFont(ofSize: 13)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.toolTip = label.stringValue
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: path))
+            let cell = NSTableCellView()
+            for view in [icon, label] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(view)
+                view.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
+            }
+            cell.textField = label
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                icon.widthAnchor.constraint(equalToConstant: 22),
+                icon.heightAnchor.constraint(equalToConstant: 22),
+                label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+                label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            ])
+            return cell
+        }
+
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+            URL(fileURLWithPath: files[row]) as NSURL
+        }
+
+        @objc func doubleClicked(_ table: NSTableView) {
+            if files.indices.contains(table.clickedRow) { add(files[table.clickedRow]) }
+        }
+    }
+}

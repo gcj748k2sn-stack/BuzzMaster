@@ -1,0 +1,350 @@
+import AppKit
+import BuzzMasterCore
+import SwiftUI
+
+/// The slides in a row, reordered by drag and drop.
+struct Timeline: NSViewRepresentable {
+    @ObservedObject var model: AppModel
+    @ObservedObject var renderer: Renderer
+
+    func makeNSView(context: Context) -> TimelineScroll {
+        TimelineScroll(track: TrackView(model: model, renderer: renderer))
+    }
+
+    func updateNSView(_ view: TimelineScroll, context: Context) {
+        view.track.refresh()
+    }
+}
+
+/// Scrolls sideways, also with a plain mouse wheel and while dragging near the border.
+final class TimelineScroll: NSScrollView {
+    let track: TrackView
+
+    init(track: TrackView) {
+        self.track = track
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasHorizontalScroller = true
+        autohidesScrollers = true
+        documentView = track
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func tile() {
+        super.tile()
+        track.fit()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.scrollingDeltaX == 0, event.scrollingDeltaY != 0 {
+            let speed: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+            scroll(by: -event.scrollingDeltaY * speed)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    func scroll(by amount: CGFloat) {
+        let end = max(track.frame.width - contentView.bounds.width, 0)
+        let x = min(max(contentView.bounds.minX + amount, 0), end)
+        contentView.scroll(to: NSPoint(x: x, y: contentView.bounds.minY))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+/// Draws the slides and handles the mouse.
+final class TrackView: NSView {
+    private let model: AppModel
+    private let renderer: Renderer
+
+    private var pressed: Int?
+    private var pressedAt = NSPoint.zero
+    private var ghostAt: NSPoint?  // mouse place while a slide is being dragged
+    private(set) var dropGap: Int?  // where a drop would land
+    private var shownCurrent: Int?
+    private var shownShow = ""
+    private var scrollTimer: Timer?
+
+    private var deck: Deck { model.deck }
+    private var layout_: TrackLayout { TrackLayout(count: model.deck.slides.count) }
+
+    init(model: AppModel, renderer: Renderer) {
+        self.model = model
+        self.renderer = renderer
+        super.init(frame: .zero)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: Keeping up with the model
+
+    func refresh() {
+        if let pressed, !deck.slides.indices.contains(pressed) { endDrag() }
+        fit()
+        updateToolTips()
+        if shownCurrent != deck.current || shownShow != model.show.id {
+            shownCurrent = deck.current
+            shownShow = model.show.id
+            if let current = deck.current, ghostAt == nil {
+                scrollToVisible(layout_.rect(of: current).insetBy(dx: -30, dy: 0))
+            }
+        }
+        needsDisplay = true
+    }
+
+    /// As wide as the slides need, and at least as large as the visible part.
+    func fit() {
+        guard let visible = enclosingScrollView?.contentView.bounds.size else { return }
+        let size = NSSize(width: max(layout_.width, visible.width), height: visible.height)
+        if frame.size != size { setFrameSize(size) }
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        dirtyRect.fill()
+        guard !deck.slides.isEmpty else {
+            drawEmpty()
+            return
+        }
+        for index in deck.slides.indices {
+            let area = layout_.rect(of: index)
+            let whole = area.insetBy(dx: -8, dy: -8).union(area.offsetBy(dx: 0, dy: TrackLayout.labelHeight))
+            guard whole.intersects(dirtyRect) else { continue }  // off screen: do not even load it
+            drawPicture(index, in: area, opacity: ghostAt != nil && index == pressed ? 0.3 : 1)
+            drawFrame(index, around: area)
+        }
+        if let dropGap {
+            Palette.red.setStroke()
+            let line = NSBezierPath()
+            line.lineWidth = 4
+            line.lineCapStyle = .round
+            line.move(to: NSPoint(x: layout_.x(ofGap: dropGap), y: TrackLayout.top - 4))
+            line.line(to: NSPoint(x: layout_.x(ofGap: dropGap), y: TrackLayout.top + TrackLayout.thumb.height + 4))
+            line.stroke()
+        }
+        if let ghostAt, let pressed {
+            let move = NSPoint(x: ghostAt.x - pressedAt.x, y: ghostAt.y - pressedAt.y)
+            drawPicture(pressed, in: layout_.rect(of: pressed).offsetBy(dx: move.x, dy: move.y), opacity: 0.85)
+        }
+    }
+
+    private func drawEmpty() {
+        let area = NSRect(
+            x: TrackLayout.left, y: TrackLayout.top,
+            width: bounds.width - 2 * TrackLayout.left, height: TrackLayout.thumb.height
+        )
+        let frame = NSBezierPath(roundedRect: area, xRadius: 8, yRadius: 8)
+        if dropGap != nil {
+            Palette.redSoft.setFill()
+            frame.fill()
+        }
+        (dropGap == nil ? Palette.lineStrong : Palette.red).setStroke()
+        frame.lineWidth = 2
+        frame.setLineDash([6, 5], count: 2, phase: 0)
+        frame.stroke()
+        write("Drop PDFs or images here", in: area, size: 14, color: Palette.quiet)
+    }
+
+    private func drawFrame(_ index: Int, around area: NSRect) {
+        let isCurrent = index == deck.current
+        if isCurrent {
+            let ring = NSBezierPath(roundedRect: area.insetBy(dx: -4, dy: -4), xRadius: 7, yRadius: 7)
+            ring.lineWidth = 3
+            Palette.red.setStroke()
+            ring.stroke()
+        }
+        let below = NSRect(x: area.minX, y: area.maxY + 5, width: area.width, height: 16)
+        write(String(index + 1), in: below, size: 12, bold: isCurrent, color: isCurrent ? Palette.ink : Palette.quiet)
+    }
+
+    private func drawPicture(_ index: Int, in area: NSRect, opacity: CGFloat) {
+        let slide = deck.slides[index]
+        let scale = window?.backingScaleFactor ?? 2
+        let pixels = CGSize(width: TrackLayout.thumb.width * scale, height: TrackLayout.thumb.height * scale)
+        let frame = NSBezierPath(roundedRect: area, xRadius: 4, yRadius: 4)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current?.cgContext.setAlpha(opacity)
+        Palette.stage.setFill()
+        frame.fill()
+        switch renderer.picture(model.show.path(of: slide), page: slide.page, size: pixels) {
+        case .image(let image):
+            let fit = min(area.width / CGFloat(image.width), area.height / CGFloat(image.height))
+            let size = NSSize(width: CGFloat(image.width) * fit, height: CGFloat(image.height) * fit)
+            let place = NSRect(
+                x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height
+            )
+            NSGraphicsContext.saveGraphicsState()
+            frame.addClip()
+            NSImage(cgImage: image, size: size).draw(
+                in: place, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil
+            )
+            NSGraphicsContext.restoreGraphicsState()
+        case .problem(let text):
+            write(text, in: area.insetBy(dx: 6, dy: 4), size: 11, color: Palette.danger)
+        case nil:
+            break
+        }
+        Palette.lineStrong.setStroke()
+        frame.lineWidth = 1
+        frame.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// Centered text, on several lines if needed.
+    private func write(_ text: String, in area: NSRect, size: CGFloat, bold: Bool = false, color: NSColor) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let line = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular),
+            .foregroundColor: color,
+            .paragraphStyle: style,
+        ])
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        let height = min(line.boundingRect(with: area.size, options: options).height, area.height)
+        line.draw(
+            with: NSRect(x: area.minX, y: area.midY - height / 2, width: area.width, height: height), options: options
+        )
+    }
+
+    // MARK: Moving slides
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        pressedAt = convert(event.locationInWindow, from: nil)
+        pressed = layout_.slide(at: pressedAt)
+        if let pressed { model.select(pressed) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard pressed != nil else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if ghostAt == nil, hypot(point.x - pressedAt.x, point.y - pressedAt.y) < 4 { return }
+        drag(to: point)
+        startScrolling()
+    }
+
+    private func drag(to point: NSPoint) {
+        ghostAt = point
+        dropGap = layout_.gap(at: point.x)
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let source = pressed, gap = dropGap, dragged = ghostAt != nil
+        endDrag()
+        if dragged, let source, let gap { model.move(source, toGap: gap) }
+    }
+
+    private func endDrag() {
+        pressed = nil
+        ghostAt = nil
+        dropGap = nil
+        scrollTimer?.invalidate()
+        scrollTimer = nil
+        needsDisplay = true
+    }
+
+    /// Scrolls for as long as a drag stays near the left or right border.
+    private func startScrolling() {
+        guard scrollTimer == nil else { return }
+        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scrollNearBorder() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        scrollTimer = timer
+    }
+
+    private func scrollNearBorder() {
+        guard let scroll = enclosingScrollView as? TimelineScroll, let window else { return }
+        let mouse = window.mouseLocationOutsideOfEventStream
+        let x = scroll.convert(mouse, from: nil).x
+        let edge: CGFloat = 60, width = scroll.bounds.width
+        let speed = x < edge ? -min(edge - x, edge) / 4 : x > width - edge ? min(x - width + edge, edge) / 4 : 0
+        guard speed != 0 else { return }
+        scroll.scroll(by: speed)
+        if ghostAt != nil { drag(to: convert(mouse, from: nil)) }
+    }
+
+    // MARK: Files from Sources or the Finder
+
+    private func paths(_ info: NSDraggingInfo) -> [String] {
+        let found = info.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+        return found.map(\.path).filter(Renderer.canShow)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !paths(sender).isEmpty else { return [] }
+        startScrolling()
+        return draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard scrollTimer != nil else { return [] }  // nothing usable is being dragged
+        dropGap = layout_.gap(at: convert(sender.draggingLocation, from: nil).x)
+        needsDisplay = true
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { endDrag() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { endDrag() }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let found = paths(sender)
+        let gap = layout_.gap(at: convert(sender.draggingLocation, from: nil).x)
+        endDrag()
+        guard !found.isEmpty else { return false }
+        model.add(found, at: gap)
+        return true
+    }
+
+    // MARK: Removing
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53 where ghostAt != nil:  // Esc
+            endDrag()
+        case 51, 117:  // Delete, forward Delete
+            if ghostAt == nil, let current = deck.current { model.remove(current) }
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard ghostAt == nil, let index = layout_.slide(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        model.select(index)
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Remove from Show", action: #selector(removeFromMenu(_:)), keyEquivalent: "")
+        item.target = self
+        item.tag = index
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func removeFromMenu(_ item: NSMenuItem) { model.remove(item.tag) }
+
+    // MARK: Names
+
+    private var tips: [NSString] = []  // AppKit does not keep them alive by itself
+
+    private func updateToolTips() {
+        let labels = deck.slides.map { $0.label as NSString }
+        guard labels != tips else { return }
+        removeAllToolTips()
+        tips = labels
+        for (index, label) in tips.enumerated() {
+            addToolTip(layout_.rect(of: index), owner: label, userData: nil)
+        }
+    }
+}
