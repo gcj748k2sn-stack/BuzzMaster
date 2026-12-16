@@ -186,7 +186,7 @@ final class TrackView: NSView {
             NSGraphicsContext.saveGraphicsState()
             frame.addClip()
             NSImage(cgImage: image, size: size).draw(
-                in: place, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil
+                in: place, from: .zero, operation: .sourceOver, fraction: opacity, respectFlipped: true, hints: nil
             )
             NSGraphicsContext.restoreGraphicsState()
         case .problem(let text):

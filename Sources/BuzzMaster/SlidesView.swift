@@ -180,7 +180,7 @@ struct Panel: View {
                     .buttonStyle(OutlineButtonStyle())
                 VStack(alignment: .leading, spacing: 4) {
                     if let folder = model.show.folder {
-                        Text((folder as NSString).lastPathComponent).fontWeight(.semibold).help(folder)
+                        Text((folder as NSString).lastPathComponent).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).help(folder)
                     }
                     Text(model.folderHint).font(.system(size: 13)).foregroundColor(.quiet)
                 }
