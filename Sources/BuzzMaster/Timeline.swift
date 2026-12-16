@@ -65,6 +65,7 @@ final class TrackView: NSView {
     private var shownCurrent: Int?
     private var shownShow = ""
     private var scrollTimer: Timer?
+    private var mouse = NSPoint.zero  // during a drag, counted in the window
 
     private var deck: Deck { model.deck }
     private var layout_: TrackLayout { TrackLayout(count: model.deck.slides.count) }
@@ -226,7 +227,8 @@ final class TrackView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard pressed != nil else { return }
-        let point = convert(event.locationInWindow, from: nil)
+        mouse = event.locationInWindow
+        let point = convert(mouse, from: nil)
         if ghostAt == nil, hypot(point.x - pressedAt.x, point.y - pressedAt.y) < 4 { return }
         drag(to: point)
         startScrolling()
@@ -264,14 +266,14 @@ final class TrackView: NSView {
     }
 
     private func scrollNearBorder() {
-        guard let scroll = enclosingScrollView as? TimelineScroll, let window else { return }
-        let mouse = window.mouseLocationOutsideOfEventStream
+        guard let scroll = enclosingScrollView as? TimelineScroll else { return }
         let x = scroll.convert(mouse, from: nil).x
         let edge: CGFloat = 60, width = scroll.bounds.width
         let speed = x < edge ? -min(edge - x, edge) / 4 : x > width - edge ? min(x - width + edge, edge) / 4 : 0
         guard speed != 0 else { return }
         scroll.scroll(by: speed)
-        if ghostAt != nil { drag(to: convert(mouse, from: nil)) }
+        let point = convert(mouse, from: nil)
+        if ghostAt != nil { drag(to: point) } else { dropGap = layout_.gap(at: point.x) }
     }
 
     // MARK: Files from Sources or the Finder
@@ -291,7 +293,8 @@ final class TrackView: NSView {
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard scrollTimer != nil else { return [] }  // nothing usable is being dragged
-        dropGap = layout_.gap(at: convert(sender.draggingLocation, from: nil).x)
+        mouse = sender.draggingLocation
+        dropGap = layout_.gap(at: convert(mouse, from: nil).x)
         needsDisplay = true
         return .copy
     }

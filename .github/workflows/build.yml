@@ -17,6 +17,8 @@ jobs:
         run: swift test
   mac:
     runs-on: macos-26
+    permissions:
+      contents: write  # for the build-output branch
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -41,3 +43,13 @@ jobs:
         with:
           name: BuzzMaster
           path: dist/BuzzMaster.zip
+      # One commit that is replaced every time, so the repository stays small.
+      - name: Keep the result on the build-output branch
+        if: always()
+        run: |
+          mkdir -p out && cp -R pictures out/ 2>/dev/null || true
+          cp dist/BuzzMaster.zip out/ 2>/dev/null || true
+          echo "Built from $GITHUB_SHA" > out/README.md
+          cd out && git init -q -b build-output && git add -A
+          git -c user.name=build -c user.email=build@users.noreply.github.com commit -qm "Result of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" build-output
