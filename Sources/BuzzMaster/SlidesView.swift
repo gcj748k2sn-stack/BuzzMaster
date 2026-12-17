@@ -164,18 +164,17 @@ struct Strip: View {
 /// Panel C with its two tabs.
 struct Panel: View {
     @ObservedObject var model: AppModel
-    @State private var showsSources = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 0) {
-                tab("Sources", selected: showsSources) { showsSources = true }
-                tab("Buzzer settings", selected: !showsSources) { showsSources = false }
+                tab("Sources", selected: model.panelTab == .sources) { model.panelTab = .sources }
+                tab("Buzzer settings", selected: model.panelTab == .blocks) { model.panelTab = .blocks }
             }
             .padding(3)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.stage))
 
-            if showsSources {
+            if model.panelTab == .sources {
                 Button(model.show.folder == nil ? "Link Folder…" : "Change Folder…", action: chooseFolder)
                     .buttonStyle(OutlineButtonStyle())
                 VStack(alignment: .leading, spacing: 4) {
@@ -186,10 +185,7 @@ struct Panel: View {
                 }
                 FileTable(files: model.files) { model.add([$0], at: model.deck.slides.count) }
             } else {
-                Text("Here you will drag the “Buzzers active” block onto the timeline (step 3).")
-                    .font(.system(size: 13))
-                    .foregroundColor(.quiet)
-                Spacer()
+                BlockSettings(model: model)
             }
         }
         .padding(14)
@@ -214,6 +210,77 @@ struct Panel: View {
         panel.message = "Choose the folder with your PDFs and images."
         if let folder = model.show.folder { panel.directoryURL = URL(fileURLWithPath: folder) }
         if panel.runModal() == .OK, let url = panel.url { model.link(folder: url.path) }
+    }
+}
+
+/// Panel C, tab Buzzer settings: the block to drag, and the settings of the selected one.
+struct BlockSettings: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Drag the block under a slide. Buzzers work only there.").hintStyle()
+            BlockTile { if let current = model.deck.current { model.addBlock(at: current) } }
+                .frame(height: 44)
+                .help("Drag it under a slide, or double-click to add it to the current one")
+
+            if let block = model.selectedBlock {
+                Text("Selected block").font(.system(size: 13, weight: .semibold)).padding(.top, 14)
+                NumberRow(title: "Answer time", unit: "s", value: block.seconds, step: 5, allowed: Block.secondsAllowed) {
+                    model.setBlock(block.id, seconds: $0)
+                }
+                NumberRow(title: "Points", unit: nil, value: block.points, step: 5, allowed: Block.pointsAllowed) {
+                    model.setBlock(block.id, points: $0)
+                }
+                Button("Remove Block") { model.removeBlock(block.id) }
+                    .buttonStyle(OutlineButtonStyle())
+                    .padding(.top, 4)
+            } else if !model.deck.blocks.isEmpty {
+                Text("Click a block in the timeline to change its answer time and points.")
+                    .hintStyle()
+                    .padding(.top, 14)
+            }
+        }
+        .id(model.selectedBlockID)  // a number being typed never ends up in another block
+    }
+}
+
+extension Text {
+    func hintStyle() -> some View {
+        font(.system(size: 13)).foregroundColor(.quiet).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct NumberRow: View {
+    let title: String
+    let unit: String?
+    let value: Int
+    let step: Int
+    let allowed: ClosedRange<Int>
+    let set: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).fontWeight(.semibold)
+            Spacer()
+            TextField(title, value: Binding(get: { value }, set: set), format: .number.grouping(.never))
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .frame(width: 54)
+            if let unit { Text(unit).foregroundColor(.quiet) }
+            Stepper(title, onIncrement: { set(next(up: true)) }, onDecrement: { set(next(up: false)) })
+                .labelsHidden()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.line))
+    }
+
+    /// The next multiple of the step: 1, 5, 10, 15 ...
+    private func next(up: Bool) -> Int {
+        let target = up ? (value / step + 1) * step : ((value + step - 1) / step - 1) * step
+        return min(max(target, allowed.lowerBound), allowed.upperBound)
     }
 }
 

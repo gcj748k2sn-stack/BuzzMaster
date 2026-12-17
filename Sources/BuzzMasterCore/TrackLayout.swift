@@ -42,4 +42,17 @@ public struct TrackLayout: Equatable {
     public func x(ofGap gap: Int) -> CGFloat {
         Self.left + CGFloat(gap) * Self.step - Self.gap / 2
     }
+
+    /// The slide above x, also between two slides. Used while blocks are dragged.
+    public func column(at x: CGFloat) -> Int? {
+        guard count > 0 else { return nil }
+        let column = Int(((x - Self.left + Self.gap / 2) / Self.step).rounded(.down))
+        return min(max(column, 0), count - 1)
+    }
+
+    /// The bar of a block under its slides.
+    public func bar(_ range: ClosedRange<Int>) -> CGRect {
+        let first = rect(of: range.lowerBound), last = rect(of: range.upperBound)
+        return CGRect(x: first.minX, y: first.maxY + Self.labelHeight + 4, width: last.maxX - first.minX, height: 32)
+    }
 }

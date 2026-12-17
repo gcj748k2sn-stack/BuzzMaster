@@ -58,6 +58,15 @@ final class TrackView: NSView {
     private let model: AppModel
     private let renderer: Renderer
 
+    /// What is being dragged in from outside.
+    private enum Incoming { case files, block }
+    /// Which part of a block's bar the mouse holds.
+    private enum Grip { case first, last, whole }
+
+    private var incoming: Incoming?
+    private(set) var dropSlide: Int?  // the slide that would get a new block
+    private var held: (id: Block.ID, grip: Grip)?
+    private(set) var heldRange: ClosedRange<Int>?  // where the held block would end up
     private var pressed: Int?
     private var pressedAt = NSPoint.zero
     private var ghostAt: NSPoint?  // mouse place while a slide is being dragged
@@ -74,7 +83,7 @@ final class TrackView: NSView {
         self.model = model
         self.renderer = renderer
         super.init(frame: .zero)
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, .buzzBlock])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -87,6 +96,8 @@ final class TrackView: NSView {
 
     func refresh() {
         if let pressed, !deck.slides.indices.contains(pressed) { endDrag() }
+        if let held, deck.block(held.id) == nil { endDrag() }
+        window?.invalidateCursorRects(for: self)
         fit()
         updateToolTips()
         if shownCurrent != deck.current || shownShow != model.show.id {
@@ -122,6 +133,7 @@ final class TrackView: NSView {
             drawPicture(index, in: area, opacity: ghostAt != nil && index == pressed ? 0.3 : 1)
             drawFrame(index, around: area)
         }
+        drawBlocks()
         if let dropGap {
             Palette.red.setStroke()
             let line = NSBezierPath()
@@ -134,6 +146,32 @@ final class TrackView: NSView {
         if let ghostAt, let pressed {
             let move = NSPoint(x: ghostAt.x - pressedAt.x, y: ghostAt.y - pressedAt.y)
             drawPicture(pressed, in: layout_.rect(of: pressed).offsetBy(dx: move.x, dy: move.y), opacity: 0.85)
+        }
+    }
+
+    private func drawBlocks() {
+        for block in deck.blocks {
+            guard let range = held?.id == block.id ? heldRange ?? deck.range(of: block.id) : deck.range(of: block.id)
+            else { continue }
+            let selected = block.id == model.selectedBlockID
+            let bar = layout_.bar(range)
+            let shape = NSBezierPath(roundedRect: bar.insetBy(dx: 0.75, dy: 0.75), xRadius: 7, yRadius: 7)
+            (selected ? Palette.red : Palette.redSoft).setFill()
+            shape.fill()
+            shape.lineWidth = 1.5
+            Palette.red.setStroke()
+            shape.stroke()
+            write(
+                "\(block.seconds) s · \(block.points) pts", in: bar.insetBy(dx: 8, dy: 0),
+                size: 12.5, bold: true, color: selected ? Palette.onRed : Palette.ink
+            )
+        }
+        if let dropSlide {
+            let shape = NSBezierPath(roundedRect: layout_.bar(dropSlide...dropSlide).insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7)
+            shape.lineWidth = 2
+            shape.setLineDash([5, 4], count: 2, phase: 0)
+            Palette.red.setStroke()
+            shape.stroke()
         }
     }
 
@@ -221,14 +259,25 @@ final class TrackView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         pressedAt = convert(event.locationInWindow, from: nil)
+        if let (id, grip) = bar(at: pressedAt) {
+            held = (id, grip)
+            model.selectBlock(id)
+            return
+        }
         pressed = layout_.slide(at: pressedAt)
         if let pressed { model.select(pressed) }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard pressed != nil else { return }
+        guard pressed != nil || held != nil else { return }
         mouse = event.locationInWindow
         let point = convert(mouse, from: nil)
+        if held != nil {
+            if heldRange == nil, abs(point.x - pressedAt.x) < 4 { return }
+            dragBlock(to: point)
+            startScrolling()
+            return
+        }
         if ghostAt == nil, hypot(point.x - pressedAt.x, point.y - pressedAt.y) < 4 { return }
         drag(to: point)
         startScrolling()
@@ -240,13 +289,58 @@ final class TrackView: NSView {
         needsDisplay = true
     }
 
+    private func dragBlock(to point: NSPoint) {
+        guard let held, let column = layout_.column(at: point.x) else { return }
+        switch held.grip {
+        case .first: heldRange = deck.stretched(held.id, firstTo: column)
+        case .last: heldRange = deck.stretched(held.id, lastTo: column)
+        case .whole:
+            let steps = Int(((point.x - pressedAt.x) / TrackLayout.step).rounded())
+            heldRange = deck.shifted(held.id, by: steps)
+        }
+        needsDisplay = true
+    }
+
+    /// The block under a point, and whether one of its ends was hit.
+    private func bar(at point: NSPoint) -> (Block.ID, Grip)? {
+        for block in deck.blocks {
+            guard let range = deck.range(of: block.id) else { continue }
+            let bar = layout_.bar(range)
+            guard bar.insetBy(dx: -4, dy: 0).contains(point) else { continue }
+            if point.x < bar.minX + 12 { return (block.id, .first) }
+            return (block.id, point.x > bar.maxX - 12 ? .last : .whole)
+        }
+        return nil
+    }
+
+    /// Shows at both ends of a block that they can be pulled.
+    override func resetCursorRects() {
+        for block in deck.blocks {
+            guard let range = deck.range(of: block.id) else { continue }
+            let bar = layout_.bar(range)
+            for x in [bar.minX - 4, bar.maxX - 12] {
+                addCursorRect(NSRect(x: x, y: bar.minY, width: 16, height: bar.height), cursor: .resizeLeftRight)
+            }
+        }
+    }
+
     override func mouseUp(with event: NSEvent) {
+        if let held {
+            let range = heldRange
+            endDrag()
+            if let range { model.placeBlock(held.id, on: range) }
+            return
+        }
         let source = pressed, gap = dropGap, dragged = ghostAt != nil
         endDrag()
         if dragged, let source, let gap { model.move(source, toGap: gap) }
     }
 
     private func endDrag() {
+        incoming = nil
+        dropSlide = nil
+        held = nil
+        heldRange = nil
         pressed = nil
         ghostAt = nil
         dropGap = nil
@@ -273,10 +367,16 @@ final class TrackView: NSView {
         guard speed != 0 else { return }
         scroll.scroll(by: speed)
         let point = convert(mouse, from: nil)
-        if ghostAt != nil { drag(to: point) } else { dropGap = layout_.gap(at: point.x) }
+        if ghostAt != nil {
+            drag(to: point)
+        } else if heldRange != nil {
+            dragBlock(to: point)
+        } else {
+            showDrop(at: point)
+        }
     }
 
-    // MARK: Files from Sources or the Finder
+    // MARK: Files and blocks from outside
 
     private func paths(_ info: NSDraggingInfo) -> [String] {
         let found = info.draggingPasteboard.readObjects(
@@ -286,27 +386,47 @@ final class TrackView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard !paths(sender).isEmpty else { return [] }
+        if sender.draggingPasteboard.types?.contains(.buzzBlock) == true {
+            incoming = .block
+        } else if !paths(sender).isEmpty {
+            incoming = .files
+        } else {
+            return []
+        }
         startScrolling()
         return draggingUpdated(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard scrollTimer != nil else { return [] }  // nothing usable is being dragged
+        guard incoming != nil else { return [] }
         mouse = sender.draggingLocation
-        dropGap = layout_.gap(at: convert(mouse, from: nil).x)
+        showDrop(at: convert(mouse, from: nil))
+        return dropGap == nil && dropSlide == nil ? [] : .copy
+    }
+
+    private func showDrop(at point: NSPoint) {
+        switch incoming {
+        case .files: dropGap = layout_.gap(at: point.x)
+        case .block: dropSlide = layout_.column(at: point.x).flatMap { deck.canAddBlock(at: $0) ? $0 : nil }
+        case nil: break
+        }
         needsDisplay = true
-        return .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) { endDrag() }
     override func draggingEnded(_ sender: NSDraggingInfo) { endDrag() }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let found = paths(sender)
-        let gap = layout_.gap(at: convert(sender.draggingLocation, from: nil).x)
+        showDrop(at: convert(sender.draggingLocation, from: nil))
+        let gap = dropGap, slide = dropSlide
         endDrag()
-        guard !found.isEmpty else { return false }
+        if let slide {
+            window?.makeFirstResponder(self)
+            model.addBlock(at: slide)
+            return true
+        }
+        let found = paths(sender)
+        guard let gap, !found.isEmpty else { return false }
         model.add(found, at: gap)
         return true
     }
@@ -315,17 +435,33 @@ final class TrackView: NSView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53 where ghostAt != nil:  // Esc
+        case 53 where ghostAt != nil || held != nil:  // Esc
             endDrag()
         case 51, 117:  // Delete, forward Delete
-            if ghostAt == nil, let current = deck.current { model.remove(current) }
+            guard ghostAt == nil, held == nil else { return }
+            if let block = model.selectedBlock {
+                model.removeBlock(block.id)
+            } else if let current = deck.current {
+                model.remove(current)
+            }
         default:
             super.keyDown(with: event)
         }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard ghostAt == nil, let index = layout_.slide(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        guard ghostAt == nil, held == nil else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        if let (id, _) = bar(at: point) {
+            model.selectBlock(id)
+            let menu = NSMenu()
+            let item = NSMenuItem(title: "Remove Block", action: #selector(removeBlockFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            menu.addItem(item)
+            return menu
+        }
+        guard let index = layout_.slide(at: point) else { return nil }
         model.select(index)
         let menu = NSMenu()
         let item = NSMenuItem(title: "Remove from Show", action: #selector(removeFromMenu(_:)), keyEquivalent: "")
@@ -336,6 +472,10 @@ final class TrackView: NSView {
     }
 
     @objc private func removeFromMenu(_ item: NSMenuItem) { model.remove(item.tag) }
+
+    @objc private func removeBlockFromMenu(_ item: NSMenuItem) {
+        if let id = item.representedObject as? Block.ID { model.removeBlock(id) }
+    }
 
     // MARK: Names
 

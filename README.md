@@ -3,7 +3,7 @@
 A Mac app for quiz shows: slides on the beamer, up to 10 wireless buzzers, and who was first.
 Runs on macOS 13 or newer.
 
-Version 0.2 has the window, shows, sources, slides and timeline. Buzzer blocks, Live mode,
+Version 0.3 has the window, shows, sources, slides, timeline and buzzer blocks. Live mode,
 the beamer window and the USB receiver come next.
 
 ## Build
@@ -19,6 +19,9 @@ GitHub also builds it after every change and keeps the newest `BuzzMaster.zip` o
 - **Add slides:** drag files into the timeline, or double-click them. A PDF adds one slide per page.
 - **Reorder:** drag a slide. Esc cancels.
 - **Remove:** click a slide and press Delete. Cmd+Z brings it back.
+- **Canva:** Share, Download, PDF. Animations and videos become still pictures.
+- **Buzzers:** drag "Buzzers active" under a slide. Pull its ends over more slides, click it to set
+  answer time and points, press Delete to remove it.
 - **Change slide:** left and right arrow keys.
 - **Rename a show:** click the title. **Delete it:** right-click it in the sidebar.
 

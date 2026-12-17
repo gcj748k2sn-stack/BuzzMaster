@@ -5,6 +5,7 @@ import BuzzMasterCore
 @MainActor
 final class AppModel: ObservableObject {
     enum Section { case devices, slides }
+    enum PanelTab { case sources, blocks }
     enum PreviewChoice: String, CaseIterable { case current = "Current", next = "Next" }
 
     struct Message: Identifiable {
@@ -14,12 +15,14 @@ final class AppModel: ObservableObject {
     }
 
     @Published var section = Section.slides
+    @Published var panelTab = PanelTab.sources
     @Published var previewChoice = PreviewChoice.current
     @Published var message: Message?
     @Published var editingTitle = false
     @Published private(set) var shows: [Show] = []
     @Published private(set) var show: Show
     @Published private(set) var deck: Deck
+    @Published private(set) var selectedBlockID: Block.ID?
     @Published private(set) var files: [String] = []
     @Published private(set) var folderHint = ""
 
@@ -45,7 +48,7 @@ final class AppModel: ObservableObject {
         let opened = loaded.first { $0.id == last } ?? loaded[0]
         shows = loaded
         show = opened
-        deck = Deck(slides: opened.slides)
+        deck = Deck(slides: opened.slides, blocks: opened.blocks)
         watchFolder()
         if !problems.isEmpty {
             problems.insert("These files were left untouched:", at: 0)
@@ -67,7 +70,8 @@ final class AppModel: ObservableObject {
         guard id != show.id, let next = shows.first(where: { $0.id == id }) else { return }
         undoManager?.removeAllActions(withTarget: self)
         show = next
-        deck = Deck(slides: next.slides)
+        deck = Deck(slides: next.slides, blocks: next.blocks)
+        selectedBlockID = nil
         defaults.set(id, forKey: "lastShow")
         watchFolder()
     }
@@ -111,7 +115,9 @@ final class AppModel: ObservableObject {
 
     /// Puts the open show back into the list and onto the disk.
     private func save() {
+        show.format = Show.currentFormat
         show.slides = deck.slides
+        show.blocks = deck.blocks
         shows = (shows.filter { $0.id != show.id } + [show]).sortedByTitle()
         write(show)
     }
@@ -126,8 +132,15 @@ final class AppModel: ObservableObject {
 
     // MARK: Slides
 
-    func select(_ index: Int) { deck.select(index) }
-    func step(_ by: Int) { deck.step(by) }
+    func select(_ index: Int) {
+        selectedBlockID = nil
+        deck.select(index)
+    }
+
+    func step(_ by: Int) {
+        selectedBlockID = nil
+        deck.step(by)
+    }
 
     /// The slide in the preview, or nil if there is none.
     var previewed: Slide? {
@@ -159,7 +172,7 @@ final class AppModel: ObservableObject {
     private func change(_ name: String, _ edit: (inout Deck) -> Void) {
         var new = deck
         edit(&new)
-        guard new.slides != deck.slides else { return }
+        guard new.differs(from: deck) else { return }
         replaceDeck(with: new, name)
     }
 
@@ -174,6 +187,28 @@ final class AppModel: ObservableObject {
         save()
     }
 
+    // MARK: Blocks
+
+    var selectedBlock: Block? { selectedBlockID.flatMap(deck.block) }
+
+    func selectBlock(_ id: Block.ID) {
+        selectedBlockID = id
+        panelTab = .blocks
+    }
+
+    func addBlock(at index: Int) {
+        guard deck.canAddBlock(at: index) else { return }
+        let block = Block()
+        change("Add Block") { $0.add(block, at: index) }
+        selectBlock(block.id)
+    }
+
+    func placeBlock(_ id: Block.ID, on range: ClosedRange<Int>) { change("Move Block") { $0.place(id, on: range) } }
+    func removeBlock(_ id: Block.ID) { change("Remove Block") { $0.removeBlock(id) } }
+    func setBlock(_ id: Block.ID, seconds: Int? = nil, points: Int? = nil) {
+        change("Change Block") { $0.set(id, seconds: seconds, points: points) }
+    }
+
     // MARK: Sources
 
     func link(folder: String) {
@@ -181,7 +216,7 @@ final class AppModel: ObservableObject {
         undoManager?.removeAllActions(withTarget: self)
         show.slides = deck.slides
         show.link(folder: folder)
-        deck = Deck(slides: show.slides, current: deck.current)
+        deck = Deck(slides: show.slides, blocks: deck.blocks, current: deck.current)
         save()
         watchFolder()
     }
@@ -209,7 +244,7 @@ final class AppModel: ObservableObject {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             .map { (folder as NSString).appendingPathComponent($0) }
         folderHint = files.isEmpty
-            ? "No PDFs or images in this folder. Export Keynote or PowerPoint as PDF first."
+            ? "No PDFs or images in this folder. Export Canva, Keynote or PowerPoint as PDF first."
             : "Drag files into the timeline."
     }
 }

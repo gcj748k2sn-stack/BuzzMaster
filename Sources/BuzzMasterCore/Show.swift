@@ -6,11 +6,14 @@ public struct Slide: Codable, Equatable, Identifiable {
     /// Relative to the show's folder, or a full path if the file lies elsewhere.
     public var file: String
     public var page: Int?
+    /// The block this slide belongs to; buzzers work only on slides with a block.
+    public var block: Block.ID?
 
-    public init(file: String, page: Int? = nil, id: String = newID()) {
+    public init(file: String, page: Int? = nil, block: Block.ID? = nil, id: String = newID()) {
         self.id = id
         self.file = file
         self.page = page
+        self.block = block
     }
 
     public var label: String {
@@ -19,9 +22,26 @@ public struct Slide: Codable, Equatable, Identifiable {
     }
 }
 
+/// "Buzzers active": one question, over one or several slides in a row.
+public struct Block: Codable, Equatable, Identifiable {
+    public static let secondsAllowed = 1...600
+    public static let pointsAllowed = 0...1000
+
+    public var id: String
+    /// Time to answer after a team has buzzed.
+    public var seconds: Int
+    public var points: Int
+
+    public init(seconds: Int = 15, points: Int = 10, id: String = newID()) {
+        self.id = id
+        self.seconds = seconds
+        self.points = points
+    }
+}
+
 /// A slide show. It points to the PDFs and images and never copies or changes them.
 public struct Show: Codable, Equatable, Identifiable {
-    public static let currentFormat = 1
+    public static let currentFormat = 2  // 2 added blocks
     public static let newTitle = "Untitled show"
 
     public var format = Show.currentFormat
@@ -29,12 +49,27 @@ public struct Show: Codable, Equatable, Identifiable {
     public var title: String
     public var folder: String?
     public var slides: [Slide]
+    public var blocks: [Block]
 
-    public init(title: String = Show.newTitle, folder: String? = nil, slides: [Slide] = [], id: String = newID()) {
+    public init(
+        title: String = Show.newTitle, folder: String? = nil, slides: [Slide] = [], blocks: [Block] = [],
+        id: String = newID()
+    ) {
         self.id = id
         self.title = title
         self.folder = folder
         self.slides = slides
+        self.blocks = blocks
+    }
+
+    /// Also reads shows from before there were blocks.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        folder = try values.decodeIfPresent(String.self, forKey: .folder)
+        slides = try values.decode([Slide].self, forKey: .slides)
+        blocks = try values.decodeIfPresent([Block].self, forKey: .blocks) ?? []
     }
 
     public func path(of slide: Slide) -> String {

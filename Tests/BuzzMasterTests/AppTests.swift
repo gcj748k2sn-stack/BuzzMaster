@@ -198,6 +198,87 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(scroll.contentView.bounds.minX, 0)
     }
 
+    // MARK: Step 3
+
+    func testBlocksFromPanelToRestart() throws {
+        fill()
+        model.panelTab = .blocks
+        wait()
+        let track = try XCTUnwrap(track)
+        let info = FakeDrag(block: track.convert(NSPoint(x: rect(1).midX, y: 60), to: nil))
+        XCTAssertEqual(track.draggingEntered(info), .copy)
+        XCTAssertEqual(track.dropSlide, 1)
+        XCTAssertNil(track.dropGap)
+        try picture("block-drop")
+        XCTAssertTrue(track.performDragOperation(info))
+        XCTAssertEqual(blocks, [nil, 0, nil, nil])
+        XCTAssertEqual(track.draggingEntered(info), [], "this slide already has a block")
+        track.draggingExited(nil)
+
+        try dragBar(0, from: .maxXEdge, to: rect(2).midX)
+        XCTAssertEqual(blocks, [nil, 0, 0, nil])
+        try dragBar(0, from: nil, to: bar(0).midX + TrackLayout.step)
+        XCTAssertEqual(blocks, [nil, nil, 0, 0])
+        try dragBar(0, from: .minXEdge, to: rect(3).midX)
+        XCTAssertEqual(blocks, [nil, nil, nil, 0])
+        try dragBar(0, from: .minXEdge, to: rect(1).midX)
+        XCTAssertEqual(blocks, [nil, 0, 0, 0])
+
+        model.addBlock(at: 0)
+        let first = try XCTUnwrap(model.selectedBlock)
+        model.setBlock(first.id, seconds: 20, points: 25)
+        wait()
+        try picture("blocks")
+        try restart()
+        XCTAssertEqual(blocks, [1, 0, 0, 0])
+        XCTAssertEqual(model.deck.block(first.id), Block(seconds: 20, points: 25, id: first.id))
+        XCTAssertNil(model.selectedBlock)
+    }
+
+    func testClickAndDeleteBlock() throws {
+        fill()
+        model.addBlock(at: 2)
+        model.select(0)
+        XCTAssertNil(model.selectedBlock)
+        model.panelTab = .sources
+        try dragBar(0, from: nil, to: bar(0).midX)  // a plain click
+        XCTAssertNotNil(model.selectedBlock)
+        XCTAssertEqual(model.panelTab, .blocks)
+        XCTAssertEqual(model.deck.current, 0)
+        let key = try keyEvent(51)
+        track?.keyDown(with: key)
+        XCTAssertEqual(blocks, [nil, nil, nil, nil])
+        XCTAssertEqual(pages, [0, 1, 2, 3], "only the block is removed")
+        model.undoManager?.undo()
+        XCTAssertEqual(blocks, [nil, nil, 0, nil])
+        model.select(0)
+        track?.keyDown(with: key)
+        XCTAssertEqual(pages, [1, 2, 3])
+        XCTAssertEqual(blocks, [nil, 0, nil])
+    }
+
+    func testTypingANumberChangesOnlyThatBlock() throws {
+        fill()
+        model.addBlock(at: 0)
+        let first = try XCTUnwrap(model.selectedBlockID)
+        model.addBlock(at: 1)
+        let second = try XCTUnwrap(model.selectedBlockID)
+        model.selectBlock(first)
+        wait()
+        let fields = all(NSTextField.self, in: try XCTUnwrap(window.contentView)).filter { $0.isEditable && $0.stringValue == "15" }
+        let field = try XCTUnwrap(fields.first)
+        window.makeFirstResponder(field)
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("42", replacementRange: editor.selectedRange())
+        window.makeFirstResponder(nil)  // what a click elsewhere does
+        wait()
+        model.selectBlock(second)
+        wait()
+        XCTAssertEqual(model.deck.block(first)?.seconds, 42)
+        XCTAssertEqual(model.deck.block(second)?.seconds, 15)
+    }
+
     func testLogo() throws {
         let view = NSHostingView(rootView: LogoMark().frame(width: 300, height: 300).padding(20).background(Color.white))
         view.frame = NSRect(x: 0, y: 0, width: 340, height: 340)
@@ -245,6 +326,36 @@ final class AppTests: XCTestCase {
             if let found = find(type, in: child) { return found }
         }
         return nil
+    }
+
+    private func all<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        ([view as? T].compactMap { $0 }) + view.subviews.flatMap { all(type, in: $0) }
+    }
+
+    /// For every slide the number of its block, in the order they were added.
+    private var blocks: [Int?] {
+        model.deck.slides.map { slide in model.deck.blocks.firstIndex { $0.id == slide.block } }
+    }
+
+    private func bar(_ block: Int) -> CGRect {
+        TrackLayout(count: pages.count).bar(model.deck.range(of: model.deck.blocks[block].id)!)
+    }
+
+    /// Takes a bar at one end (or in the middle) and lets go at x.
+    private func dragBar(_ block: Int, from edge: CGRectEdge?, to x: CGFloat) throws {
+        let track = try XCTUnwrap(track), bar = bar(block)
+        let from = edge == .minXEdge ? bar.minX + 3 : edge == .maxXEdge ? bar.maxX - 3 : bar.midX
+        func event(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: track.convert(NSPoint(x: x, y: bar.midY), to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        track.mouseDown(with: try event(.leftMouseDown, from))
+        if x != from { track.mouseDragged(with: try event(.leftMouseDragged, x)) }
+        track.mouseUp(with: try event(.leftMouseUp, x))
+        wait(0.1)
     }
 
     private func drag(_ source: Int, to x: CGFloat) throws {
@@ -374,6 +485,13 @@ private final class FakeDrag: NSObject, NSDraggingInfo {
         super.init()
         draggingPasteboard.clearContents()
         draggingPasteboard.writeObjects(files.map { URL(fileURLWithPath: $0) as NSURL })
+    }
+
+    init(block place: NSPoint) {
+        draggingLocation = place
+        super.init()
+        draggingPasteboard.clearContents()
+        draggingPasteboard.setString("new", forType: .buzzBlock)
     }
 
     var draggingDestinationWindow: NSWindow? { nil }
