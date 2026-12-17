@@ -270,13 +270,18 @@ final class AppTests: XCTestCase {
         window.makeFirstResponder(field)
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         editor.selectAll(nil)
-        editor.insertText("42", replacementRange: editor.selectedRange())
+        for digit in ["4", "2"] {
+            editor.insertText(digit, replacementRange: editor.selectedRange())
+            wait(0.1)
+        }
         window.makeFirstResponder(nil)  // what a click elsewhere does
         wait()
         model.selectBlock(second)
         wait()
         XCTAssertEqual(model.deck.block(first)?.seconds, 42)
         XCTAssertEqual(model.deck.block(second)?.seconds, 15)
+        model.undoManager?.undo()
+        XCTAssertEqual(model.deck.block(first)?.seconds, 15, "typing is undone in one step")
     }
 
     func testLogo() throws {

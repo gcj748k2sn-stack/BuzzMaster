@@ -33,6 +33,7 @@ final class AppModel: ObservableObject {
     private let store: ShowStore
     private let defaults: UserDefaults
     private var watcher: FolderWatcher?
+    private var lastMerge: String?
 
     init(data: URL, defaults: UserDefaults = .standard) throws {
         let store = try ShowStore(folder: data.appendingPathComponent("shows"))
@@ -67,6 +68,7 @@ final class AppModel: ObservableObject {
 
     func open(_ id: Show.ID) {
         section = .slides
+        lastMerge = nil
         guard id != show.id, let next = shows.first(where: { $0.id == id }) else { return }
         undoManager?.removeAllActions(withTarget: self)
         show = next
@@ -169,11 +171,18 @@ final class AppModel: ObservableObject {
     func move(_ source: Int, toGap gap: Int) { change("Move Slide") { $0.move(source, toGap: gap) } }
     func remove(_ index: Int) { change("Remove Slide") { $0.remove(index) } }
 
-    private func change(_ name: String, _ edit: (inout Deck) -> Void) {
+    /// Changes with the same `mergeAs` in a row, like typing a number, are undone together.
+    private func change(_ name: String, mergeAs merge: String? = nil, _ edit: (inout Deck) -> Void) {
         var new = deck
         edit(&new)
         guard new.differs(from: deck) else { return }
-        replaceDeck(with: new, name)
+        if let merge, merge == lastMerge {
+            deck = new
+            save()
+        } else {
+            replaceDeck(with: new, name)
+            lastMerge = merge
+        }
     }
 
     /// Undoing calls this again with the old slides, which also gives redo.
@@ -183,6 +192,7 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated { model.replaceDeck(with: old, name) }
         }
         undoManager?.setActionName(name)
+        lastMerge = nil
         deck = new
         save()
     }
@@ -192,6 +202,7 @@ final class AppModel: ObservableObject {
     var selectedBlock: Block? { selectedBlockID.flatMap(deck.block) }
 
     func selectBlock(_ id: Block.ID) {
+        lastMerge = nil
         selectedBlockID = id
         panelTab = .blocks
     }
@@ -206,7 +217,8 @@ final class AppModel: ObservableObject {
     func placeBlock(_ id: Block.ID, on range: ClosedRange<Int>) { change("Move Block") { $0.place(id, on: range) } }
     func removeBlock(_ id: Block.ID) { change("Remove Block") { $0.removeBlock(id) } }
     func setBlock(_ id: Block.ID, seconds: Int? = nil, points: Int? = nil) {
-        change("Change Block") { $0.set(id, seconds: seconds, points: points) }
+        let field = id + (seconds == nil ? " points" : " seconds")
+        change("Change Block", mergeAs: field) { $0.set(id, seconds: seconds, points: points) }
     }
 
     // MARK: Sources

@@ -259,22 +259,38 @@ struct NumberRow: View {
     let allowed: ClosedRange<Int>
     let set: (Int) -> Void
 
+    @State private var draft = ""
+    @FocusState private var typing: Bool
+
     var body: some View {
         HStack(spacing: 6) {
             Text(title).fontWeight(.semibold)
             Spacer()
-            TextField(title, value: Binding(get: { value }, set: set), format: .number.grouping(.never))
+            TextField(title, text: $draft)
+                .focused($typing)
+                .onSubmit { typing = false }
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
                 .frame(width: 54)
             if let unit { Text(unit).foregroundColor(.quiet) }
-            Stepper(title, onIncrement: { set(next(up: true)) }, onDecrement: { set(next(up: false)) })
+            Stepper(title, onIncrement: { typing = false; set(next(up: true)) }, onDecrement: { typing = false; set(next(up: false)) })
                 .labelsHidden()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.line))
+        .onAppear { draft = String(value) }
+        .onChange(of: draft) { text in
+            // Used while typing, so a click elsewhere loses nothing.
+            if typing, let number = Int(text.trimmingCharacters(in: .whitespaces)), number != value { set(number) }
+        }
+        .onChange(of: typing) { now in
+            if !now { draft = String(value) }
+        }
+        .onChange(of: value) { new in
+            if !typing { draft = String(new) }
+        }
     }
 
     /// The next multiple of the step: 1, 5, 10, 15 ...
