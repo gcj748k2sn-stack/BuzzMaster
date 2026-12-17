@@ -1,6 +1,7 @@
 name: Build
 on:
   push:
+    paths-ignore: ['**.md', 'docs/**', 'design/**', 'scripts/**']
   workflow_dispatch:
 concurrency:
   group: ${{ github.ref }}

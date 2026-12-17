@@ -32,3 +32,5 @@ changes or copies your PDFs and images, so keep them in their folder.
 
 - `Sources/BuzzMasterCore`: shows, slides, saving. No windows, tested on any system.
 - `Sources/BuzzMaster`: the Mac app.
+- `docs`: status, decisions and what comes next. `CLAUDE.md`: how to work on this with Claude.
+- `scripts`: waiting for GitHub builds, fetching their results, testing on Linux.

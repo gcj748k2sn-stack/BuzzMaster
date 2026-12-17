@@ -2,3 +2,4 @@
 dist/
 pictures/
 .DS_Store
+build-output/
