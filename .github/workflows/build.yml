@@ -1,6 +1,7 @@
 name: Build
 on:
   push:
+    branches-ignore: [main, build-output]  # main only gets commits that were built on another branch
     paths-ignore: ['**.md', 'docs/**', 'design/**', 'scripts/**']
   workflow_dispatch:
 concurrency:
@@ -37,7 +38,7 @@ jobs:
           screencapture -x pictures/started.png || true
       # One commit that is replaced every time, so the repository stays small.
       - name: Keep the result on the build-output branch
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p out && cp -R pictures out/ 2>/dev/null || true
           cp dist/BuzzMaster.zip out/ 2>/dev/null || true
