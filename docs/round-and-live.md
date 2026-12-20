@@ -1,4 +1,4 @@
-# Round and Live mode (steps 4 and 5)
+# Round and Live mode (steps 4 and 5, built in 0.4)
 
 ## Round
 
@@ -10,7 +10,8 @@
 | Closed | nobody can buzz | Reset: Open for all |
 
 - A press counts only while the current slide has a block and the round is open.
-- A team that was wrong stays locked until Reset. If every team was wrong, the round is Closed.
+- A team that was wrong is locked as its block says: until Reset, or for X seconds counted from "wrong".
+  If every team is locked until Reset, the round is Closed.
 - Changing slides does not reset the round. After "right", Reset is needed even on the next question.
 - Time and points come from the block that was active at the press, even if the slide changes before judging.
 - Reset works at any time and never changes points.

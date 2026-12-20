@@ -11,7 +11,7 @@ struct ContentView: View {
                 .frame(width: 200)
             Divider().overlay(Color.line)
             switch model.section {
-            case .devices: DevicesView()
+            case .devices: DevicesView(model: model)
             case .slides: SlidesView(model: model)
             }
         }
@@ -38,6 +38,7 @@ struct WindowEvents: NSViewRepresentable {
     final class EventView: NSView {
         private let model: AppModel
         private var monitor: Any?
+        private var closing: NSObjectProtocol?
 
         init(model: AppModel) {
             self.model = model
@@ -49,8 +50,16 @@ struct WindowEvents: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let monitor { NSEvent.removeMonitor(monitor) }
+            if let closing { NotificationCenter.default.removeObserver(closing) }
             monitor = nil
-            guard window != nil else { return }
+            closing = nil
+            guard let window else { return }
+            // Closing the main window ends Live mode, so the beamer does not stay behind.
+            closing = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.model.stopLive() }
+            }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
                 guard let self, event.window === self.window else { return event }
                 return self.handle(event) ? nil : event
@@ -72,14 +81,22 @@ struct WindowEvents: NSViewRepresentable {
                 return false
             }
             let held = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard text == nil, held.isEmpty, model.section == .slides else { return false }
+            guard text == nil, held.isEmpty, model.section == .slides || model.isLive else { return false }
             switch event.keyCode {
-            case 123: model.step(-1)  // left arrow
-            case 124: model.step(1)  // right arrow
-            default: return false
+            case 123, 116: model.step(-1)  // left arrow, page up (presenter remotes send these)
+            case 124, 121: model.step(1)  // right arrow, page down
+            default:
+                guard model.isLive, let buzzer = Self.buzzerKeys[event.keyCode] else { return false }
+                model.buzz(buzzer)  // simulated buzzers, until the receiver is there
             }
             return true
         }
+
+        /// Keys 1 to 9 and 0 on the top row and the number pad, by position, so any keyboard layout works.
+        static let buzzerKeys: [UInt16: Int] = [
+            18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9, 29: 10,
+            83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9, 82: 10,
+        ]
     }
 }
 
@@ -105,6 +122,7 @@ struct Sidebar: View {
             Button("+  New show") { model.newShow() }
                 .buttonStyle(RowButtonStyle(selected: false, padding: rowPadding))
                 .foregroundColor(.quiet)
+                .disabled(model.isLive)
 
             ScrollView {
                 VStack(spacing: 2) {
@@ -114,9 +132,10 @@ struct Sidebar: View {
                             .buttonStyle(RowButtonStyle(selected: open, selectedFill: .white, radius: 7, padding: rowPadding))
                             .foregroundColor(open ? .ink : .quiet)
                             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(open ? Color.line : .clear))
-                            .help(show.title)
+                            .help(model.isLive && !open ? "Stop the live show first" : show.title)
+                            .disabled(model.isLive && !open)
                             .contextMenu {
-                                Button("Delete Show…") { asking = show }
+                                Button("Delete Show…") { asking = show }.disabled(model.isLive)
                             }
                     }
                 }
@@ -141,9 +160,20 @@ struct Sidebar: View {
     private var rowPadding: EdgeInsets { EdgeInsets(top: 7, leading: 26, bottom: 7, trailing: 10) }
 }
 
-/// For now only the receiver box; buzzers follow with the USB link.
+/// For now only the receiver box and the brightness; buzzers follow with the USB link.
 struct DevicesView: View {
+    @ObservedObject var model: AppModel
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 40) {
+            receiver
+            Brightness(model: model)
+        }
+        .padding(50)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var receiver: some View {
         HStack(spacing: 40) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Receiver").font(.system(size: 17, weight: .bold))
@@ -155,7 +185,27 @@ struct DevicesView: View {
             Text("Buzzers will appear here once the USB link is built (step 6).")
                 .foregroundColor(.quiet)
         }
-        .padding(50)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}
+
+/// One brightness for the lights of all buzzers.
+struct Brightness: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Buzzer brightness").font(.system(size: 15, weight: .bold))
+            HStack(spacing: 12) {
+                Slider(
+                    value: Binding(get: { Double(model.brightness) }, set: { model.brightness = Int($0.rounded()) }),
+                    in: Double(AppModel.brightnessAllowed.lowerBound)...Double(AppModel.brightnessAllowed.upperBound),
+                    step: 5
+                )
+                .frame(width: 220)
+                Text("\(model.brightness) %").monospacedDigit().frame(width: 50, alignment: .trailing)
+            }
+            Text("The same for all buzzers. Lower is easier on the battery.").hintStyle()
+        }
+        .frame(width: 320, alignment: .leading)
     }
 }

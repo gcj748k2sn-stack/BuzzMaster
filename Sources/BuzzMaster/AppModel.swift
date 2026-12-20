@@ -26,19 +26,48 @@ final class AppModel: ObservableObject {
     @Published private(set) var files: [String] = []
     @Published private(set) var folderHint = ""
 
+    // Live mode
+    @Published private(set) var isLive = false
+    @Published private(set) var teams: [Team]
+    @Published private(set) var round: Round
+    /// Said in the live panel when there is no second display.
+    @Published private(set) var beamerNote: String?
+    /// One brightness for all buzzer lights, in percent.
+    @Published var brightness: Int {
+        didSet {
+            let limited = min(max(brightness, Self.brightnessAllowed.lowerBound), Self.brightnessAllowed.upperBound)
+            if brightness != limited { brightness = limited }
+            defaults.set(brightness, forKey: "brightness")
+        }
+    }
+    static let brightnessAllowed = 10...100
+
     let thumbs = Renderer(limit: 600)
     let large = Renderer(limit: 12)
+    let beamerPictures = Renderer(limit: 8)
     weak var undoManager: UndoManager?
+    /// A steady clock in seconds. Buzzer presses and answer times are counted on it.
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     private let store: ShowStore
+    private let teamStore: TeamStore
     private let defaults: UserDefaults
     private var watcher: FolderWatcher?
     private var lastMerge: String?
+    private var beamer: Beamer?
+    private var liveTimer: Timer?
+    private var awake: NSObjectProtocol?
 
     init(data: URL, defaults: UserDefaults = .standard) throws {
         let store = try ShowStore(folder: data.appendingPathComponent("shows"))
         self.store = store
         self.defaults = defaults
+        let teamStore = TeamStore(file: data.appendingPathComponent("teams.json"))
+        self.teamStore = teamStore
+        teams = teamStore.load()
+        round = Round(teams: Array(Team.numbers))
+        let saved = defaults.integer(forKey: "brightness")
+        brightness = saved == 0 ? 60 : saved
         var (loaded, problems) = store.loadAll()
         if loaded.isEmpty {
             let first = Show()
@@ -67,6 +96,7 @@ final class AppModel: ObservableObject {
     // MARK: Shows
 
     func open(_ id: Show.ID) {
+        guard !isLive || id == show.id else { return }
         section = .slides
         lastMerge = nil
         guard id != show.id, let next = shows.first(where: { $0.id == id }) else { return }
@@ -79,6 +109,7 @@ final class AppModel: ObservableObject {
     }
 
     func newShow() {
+        guard !isLive else { return }
         let new = Show()
         shows = (shows + [new]).sortedByTitle()
         write(new)
@@ -88,13 +119,13 @@ final class AppModel: ObservableObject {
 
     func rename(to text: String) {
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, title != show.title else { return }
+        guard !isLive, !title.isEmpty, title != show.title else { return }
         show.title = title
         save()
     }
 
     func delete(_ id: Show.ID) {
-        guard let gone = shows.first(where: { $0.id == id }) else { return }
+        guard !isLive, let gone = shows.first(where: { $0.id == id }) else { return }
         let file = store.file(of: gone)
         do {
             if FileManager.default.fileExists(atPath: file.path) {
@@ -173,6 +204,7 @@ final class AppModel: ObservableObject {
 
     /// Changes with the same `mergeAs` in a row, like typing a number, are undone together.
     private func change(_ name: String, mergeAs merge: String? = nil, _ edit: (inout Deck) -> Void) {
+        guard !isLive else { return }  // nothing can be edited while live
         var new = deck
         edit(&new)
         guard new.differs(from: deck) else { return }
@@ -202,13 +234,14 @@ final class AppModel: ObservableObject {
     var selectedBlock: Block? { selectedBlockID.flatMap(deck.block) }
 
     func selectBlock(_ id: Block.ID) {
+        guard !isLive else { return }
         lastMerge = nil
         selectedBlockID = id
         panelTab = .blocks
     }
 
     func addBlock(at index: Int) {
-        guard deck.canAddBlock(at: index) else { return }
+        guard !isLive, deck.canAddBlock(at: index) else { return }
         let block = Block()
         change("Add Block") { $0.add(block, at: index) }
         selectBlock(block.id)
@@ -221,9 +254,109 @@ final class AppModel: ObservableObject {
         change("Change Block", mergeAs: field) { $0.set(id, seconds: seconds, points: points) }
     }
 
+    /// nil locks a wrong team until Reset.
+    func setLock(_ id: Block.ID, seconds: Int?) {
+        change("Change Block", mergeAs: id + " lock") { $0.setLock(id, seconds: seconds) }
+    }
+
+    // MARK: Live
+
+    /// The block under the current slide; buzzers count only there.
+    var currentBlock: Block? { deck.block(at: deck.current) }
+    var currentSlide: Slide? { deck.current.map { deck.slides[$0] } }
+
+    func team(_ number: Int) -> Team? { teams.first { $0.number == number } }
+
+    /// Opens the beamer, sets all points to 0 and opens the round.
+    func startLive() {
+        guard !isLive else { return }
+        window()?.makeFirstResponder(nil)  // a title or number being typed is finished first
+        // Edits are not possible while live, so neither is undoing them.
+        undoManager?.removeAllActions(withTarget: self)
+        lastMerge = nil
+        selectedBlockID = nil
+        isLive = true
+        teams = teams.map { Team(number: $0.number, name: $0.name, points: 0) }
+        saveTeams()
+        round = Round(teams: teams.map(\.number))
+        awake = ProcessInfo.processInfo.beginActivity(
+            options: [.idleDisplaySleepDisabled, .userInitiated], reason: "A quiz is running"
+        )
+        let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveTimer = timer
+        beamer = Beamer(model: self)
+    }
+
+    func stopLive() {
+        guard isLive else { return }
+        beamer?.close()
+        beamer = nil
+        beamerNote = nil
+        liveTimer?.invalidate()
+        liveTimer = nil
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
+        round.reset()
+        isLive = false
+    }
+
+    /// Called by the beamer when the displays change.
+    func setBeamerNote(_ note: String?) {
+        if beamerNote != note { beamerNote = note }
+    }
+
+    /// A buzzer was pressed. `time` is the press time on `clock`, if known.
+    func buzz(_ number: Int, pressedAt time: TimeInterval? = nil) {
+        guard isLive else { return }
+        let now = clock()
+        round.press(team: number, at: time ?? now, arrived: now, block: currentBlock)
+    }
+
+    func judgeRight() {
+        guard let result = round.right(on: currentSlide?.id) else { return }
+        setPoints(result.team, (team(result.team)?.points ?? 0) + result.points)
+    }
+
+    func judgeWrong() { round.wrong(now: clock()) }
+
+    func resetRound() { round.reset() }
+
+    /// Also used to correct points by hand.
+    func setPoints(_ number: Int, _ points: Int) {
+        guard let index = teams.firstIndex(where: { $0.number == number }) else { return }
+        let limited = min(max(points, Team.pointsAllowed.lowerBound), Team.pointsAllowed.upperBound)
+        guard teams[index].points != limited else { return }
+        teams[index].points = limited
+        saveTeams()
+    }
+
+    /// Changes `round` only when something happens, so the window is not redrawn all the time.
+    private func tick() {
+        var next = round
+        _ = next.update(now: clock())
+        if next != round { round = next }
+    }
+
+    private func saveTeams() {
+        do {
+            try teamStore.save(teams)
+        } catch {
+            message = Message(title: "The points could not be saved", text: error.localizedDescription)
+        }
+    }
+
+    /// The main window, not the beamer.
+    func window() -> NSWindow? {
+        NSApp.windows.first { !($0 is BeamerWindow) && $0.isVisible && $0.contentView != nil }
+    }
+
     // MARK: Sources
 
     func link(folder: String) {
+        guard !isLive else { return }
         // Older steps refer to the previous folder.
         undoManager?.removeAllActions(withTarget: self)
         show.slides = deck.slides

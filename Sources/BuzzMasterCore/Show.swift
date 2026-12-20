@@ -26,22 +26,28 @@ public struct Slide: Codable, Equatable, Identifiable {
 public struct Block: Codable, Equatable, Identifiable {
     public static let secondsAllowed = 1...600
     public static let pointsAllowed = 0...1000
+    public static let lockAllowed = 1...600
+    /// Offered when "locked for some seconds" is chosen.
+    public static let lockSuggested = 5
 
     public var id: String
     /// Time to answer after a team has buzzed.
     public var seconds: Int
     public var points: Int
+    /// How long a wrong team cannot buzz: nil means until Reset.
+    public var lockSeconds: Int?
 
-    public init(seconds: Int = 15, points: Int = 10, id: String = newID()) {
+    public init(seconds: Int = 15, points: Int = 10, lockSeconds: Int? = nil, id: String = newID()) {
         self.id = id
         self.seconds = seconds
         self.points = points
+        self.lockSeconds = lockSeconds
     }
 }
 
 /// A slide show. It points to the PDFs and images and never copies or changes them.
 public struct Show: Codable, Equatable, Identifiable {
-    public static let currentFormat = 2  // 2 added blocks
+    public static let currentFormat = 3  // 2 added blocks, 3 the lock time of a block
     public static let newTitle = "Untitled show"
 
     public var format = Show.currentFormat

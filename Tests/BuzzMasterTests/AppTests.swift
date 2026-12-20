@@ -28,6 +28,7 @@ final class AppTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        model?.stopLive()
         window?.close()
         window = nil
         model = nil
@@ -284,6 +285,156 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(model.deck.block(first)?.seconds, 15, "typing is undone in one step")
     }
 
+    // MARK: Steps 4 and 5
+
+    func testLockSettingOfABlock() throws {
+        fill()
+        model.addBlock(at: 1)
+        let id = try XCTUnwrap(model.selectedBlockID)
+        XCTAssertNil(model.deck.block(id)?.lockSeconds, "until Reset unless changed")
+        model.setLock(id, seconds: Block.lockSuggested)
+        wait()
+        try picture("block-lock")
+        XCTAssertEqual(model.deck.block(id)?.lockSeconds, 5)
+        model.undoManager?.undo()
+        XCTAssertNil(model.deck.block(id)?.lockSeconds)
+        model.setLock(id, seconds: 12)
+        try restart()
+        XCTAssertEqual(model.deck.block(id)?.lockSeconds, 12)
+    }
+
+    func testLiveRoundWithKeys() throws {
+        fill()
+        model.addBlock(at: 1)
+        model.select(0)
+        press(18)
+        XCTAssertNil(model.round.answer, "buzzer keys work only live")
+
+        model.setPoints(1, 77)
+        model.startLive()
+        wait()
+        XCTAssertTrue(model.isLive)
+        XCTAssertEqual(model.teams.map(\.points), Array(repeating: 0, count: 10), "a new show starts at 0")
+        XCTAssertNotNil(beamer, "the beamer window is open")
+        XCTAssertFalse(beamer?.canBecomeKey ?? true, "the beamer never takes the keyboard")
+        try picture("live")
+
+        press(18)
+        wait(0.15)
+        XCTAssertNil(model.round.answer, "slide 1 has no block")
+        press(124)
+        XCTAssertEqual(model.deck.current, 1)
+        press(20)  // key 3
+        press(18)  // key 1, a moment later
+        wait(0.15)
+        XCTAssertEqual(model.round.answer?.team, 3)
+        try picture("live-first")
+        let beamerView = try XCTUnwrap(beamer?.contentView)
+        try save(beamerView, "beamer")
+
+        model.judgeWrong()
+        press(20)
+        wait(0.15)
+        XCTAssertNil(model.round.answer, "a wrong team is locked until Reset")
+        press(29)  // key 0 is team 10
+        wait(0.15)
+        XCTAssertEqual(model.round.answer?.team, 10)
+        model.judgeRight()
+        XCTAssertEqual(model.team(10)?.points, 10)
+        XCTAssertTrue(model.round.isClosed)
+        press(19)
+        wait(0.15)
+        XCTAssertNil(model.round.answer, "after right only Reset opens the buzzers")
+        wait()
+        try picture("live-right")
+        model.resetRound()
+        XCTAssertEqual(model.team(10)?.points, 10, "Reset keeps the points")
+
+        model.setPoints(2, 35)
+        model.stopLive()
+        XCTAssertFalse(model.isLive)
+        XCTAssertNil(beamer)
+        try restart()
+        XCTAssertEqual(model.team(2)?.points, 35, "points survive a crash")
+    }
+
+    func testNothingCanBeEditedWhileLive() throws {
+        fill()
+        model.addBlock(at: 0)
+        let id = try XCTUnwrap(model.selectedBlockID)
+        let title = model.show.title
+        model.startLive()
+        wait()
+        XCTAssertNil(model.selectedBlock)
+        try drag(1, to: rect(3).maxX)
+        XCTAssertEqual(pages, [0, 1, 2, 3])
+        XCTAssertEqual(model.deck.current, 1, "a click still picks the slide")
+        track?.keyDown(with: try keyEvent(51))
+        model.remove(0)
+        model.setBlock(id, seconds: 99)
+        model.rename(to: "Other")
+        model.newShow()
+        XCTAssertEqual(pages, [0, 1, 2, 3])
+        XCTAssertEqual(model.deck.block(id)?.seconds, 15)
+        XCTAssertEqual(model.show.title, title)
+        XCTAssertEqual(model.shows.count, 1)
+        let info = FakeDrag(files: [photo], at: .zero)
+        XCTAssertEqual(track?.draggingEntered(info), [])
+        XCTAssertFalse(model.undoManager?.canUndo ?? false)
+        model.stopLive()
+        model.remove(0)
+        XCTAssertEqual(pages, [1, 2, 3])
+    }
+
+    func testTimeUpCountsAsWrong() throws {
+        final class Clock { var now: TimeInterval = 1000 }
+        let clock = Clock()
+        model.clock = { clock.now }
+        fill()
+        model.addBlock(at: 0)
+        let id = try XCTUnwrap(model.selectedBlockID)
+        model.setLock(id, seconds: 5)
+        model.startLive()
+        press(18)
+        clock.now += 0.05
+        wait(0.1)
+        XCTAssertEqual(model.round.answer?.team, 1)
+        clock.now += 15
+        wait(0.1)
+        XCTAssertNil(model.round.answer)
+        press(18)
+        clock.now += 0.05
+        wait(0.1)
+        XCTAssertNil(model.round.answer, "locked for 5 seconds")
+        clock.now += 5
+        press(18)
+        clock.now += 0.05
+        wait(0.1)
+        XCTAssertEqual(model.round.answer?.team, 1, "the lock is over")
+    }
+
+    func testClosingTheWindowStopsLive() throws {
+        fill()
+        model.startLive()
+        wait()
+        XCTAssertNotNil(beamer)
+        window.close()
+        wait()
+        XCTAssertFalse(model.isLive)
+        XCTAssertNil(beamer)
+    }
+
+    func testBrightness() throws {
+        XCTAssertEqual(model.brightness, 60)
+        model.brightness = 500
+        XCTAssertEqual(model.brightness, 100)
+        model.brightness = 35
+        model.section = .devices
+        try picture("devices-brightness")
+        try restart()
+        XCTAssertEqual(model.brightness, 35)
+    }
+
     func testLogo() throws {
         let view = NSHostingView(rootView: LogoMark().frame(width: 300, height: 300).padding(20).background(Color.white))
         view.frame = NSRect(x: 0, y: 0, width: 340, height: 340)
@@ -324,6 +475,7 @@ final class AppTests: XCTestCase {
     private func rect(_ index: Int) -> CGRect { TrackLayout(count: pages.count).rect(of: index) }
 
     private var track: TrackView? { window.contentView.flatMap { find(TrackView.self, in: $0) } }
+    private var beamer: BeamerWindow? { NSApp.windows.first { $0 is BeamerWindow && $0.isVisible } as? BeamerWindow }
 
     private func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
         if let found = view as? T { return found }

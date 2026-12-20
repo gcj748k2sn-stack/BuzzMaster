@@ -96,6 +96,7 @@ final class TrackView: NSView {
 
     func refresh() {
         if let pressed, !deck.slides.indices.contains(pressed) { endDrag() }
+        if model.isLive, pressed != nil || held != nil { endDrag() }
         if let held, deck.block(held.id) == nil { endDrag() }
         window?.invalidateCursorRects(for: self)
         fit()
@@ -259,6 +260,10 @@ final class TrackView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         pressedAt = convert(event.locationInWindow, from: nil)
+        if model.isLive {  // only jumping to a slide, nothing is edited
+            if let index = layout_.slide(at: pressedAt) { model.select(index) }
+            return
+        }
         if let (id, grip) = bar(at: pressedAt) {
             held = (id, grip)
             model.selectBlock(id)
@@ -315,6 +320,7 @@ final class TrackView: NSView {
 
     /// Shows at both ends of a block that they can be pulled.
     override func resetCursorRects() {
+        guard !model.isLive else { return }
         for block in deck.blocks {
             guard let range = deck.range(of: block.id) else { continue }
             let bar = layout_.bar(range)
@@ -386,6 +392,7 @@ final class TrackView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if model.isLive { return [] }
         if sender.draggingPasteboard.types?.contains(.buzzBlock) == true {
             incoming = .block
         } else if !paths(sender).isEmpty {
@@ -438,7 +445,7 @@ final class TrackView: NSView {
         case 53 where ghostAt != nil || held != nil:  // Esc
             endDrag()
         case 51, 117:  // Delete, forward Delete
-            guard ghostAt == nil, held == nil else { return }
+            guard ghostAt == nil, held == nil, !model.isLive else { return }
             if let block = model.selectedBlock {
                 model.removeBlock(block.id)
             } else if let current = deck.current {
@@ -450,7 +457,7 @@ final class TrackView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard ghostAt == nil, held == nil else { return nil }
+        guard ghostAt == nil, held == nil, !model.isLive else { return nil }
         let point = convert(event.locationInWindow, from: nil)
         if let (id, _) = bar(at: point) {
             model.selectBlock(id)

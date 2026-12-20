@@ -5,8 +5,8 @@ A Mac app (Swift, macOS 13+) for quiz shows: slides on the beamer, up to 10 wire
 Read `docs/status.md` first: what is done and what comes next. Then, as needed:
 
 - `docs/decisions.md`: what the user decided. Do not change these without asking.
-- `docs/round-and-live.md`: how a round and Live mode must behave (steps 4 and 5).
-- `docs/protocol.md`: messages between receiver and app (steps 6 and 7).
+- `docs/round-and-live.md`: how a round and Live mode must behave (steps 4 and 5). The rules are in `Round.swift`.
+- `docs/protocol.md`: messages between receiver and app, also lights and battery (steps 6 and 7).
 
 ## Code
 
@@ -18,6 +18,8 @@ Read `docs/status.md` first: what is done and what comes next. Then, as needed:
   - `SlidesView.swift`: top bar, preview, strip, panel C
   - `ContentView.swift`: window, sidebar, Devices, window-wide keys
   - `Renderer.swift`: PDF pages and images to pictures, in the background
+  - `LivePanel.swift`: panel C while live: first team, teams with points, Reset
+  - `Beamer.swift`: the slide on the second display, a window that never takes the keyboard
 - `Tests/BuzzMasterTests`: real mouse and key events on a real window; also takes pictures of it.
 
 ## Build and test

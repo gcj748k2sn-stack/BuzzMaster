@@ -81,6 +81,12 @@ public struct Deck: Equatable {
 
     public func block(_ id: Block.ID) -> Block? { blocks.first { $0.id == id } }
 
+    /// The block under a slide, if it has one.
+    public func block(at index: Int?) -> Block? {
+        guard let index, slides.indices.contains(index), let id = slides[index].block else { return nil }
+        return block(id)
+    }
+
     /// The slides of a block.
     public func range(of id: Block.ID) -> ClosedRange<Int>? {
         guard let first = slides.firstIndex(where: { $0.block == id }),
@@ -109,6 +115,12 @@ public struct Deck: Equatable {
         guard let index = blocks.firstIndex(where: { $0.id == id }) else { return }
         if let seconds { blocks[index].seconds = seconds.limited(to: Block.secondsAllowed) }
         if let points { blocks[index].points = points.limited(to: Block.pointsAllowed) }
+    }
+
+    /// How long a wrong team is locked: nil means until Reset.
+    public mutating func setLock(_ id: Block.ID, seconds: Int?) {
+        guard let index = blocks.firstIndex(where: { $0.id == id }) else { return }
+        blocks[index].lockSeconds = seconds?.limited(to: Block.lockAllowed)
     }
 
     /// Where a block ends up when its first slide is dragged to `index`.
@@ -166,7 +178,10 @@ public struct Deck: Equatable {
     private mutating func repair() {
         var known = Set<Block.ID>()
         blocks = blocks.filter { known.insert($0.id).inserted }
-        for block in blocks { set(block.id, seconds: block.seconds, points: block.points) }
+        for block in blocks {
+            set(block.id, seconds: block.seconds, points: block.points)
+            setLock(block.id, seconds: block.lockSeconds)
+        }
         var finished = Set<Block.ID>()
         var last: Block.ID?
         for index in slides.indices {

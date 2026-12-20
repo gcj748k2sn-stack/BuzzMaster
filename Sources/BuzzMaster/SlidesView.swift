@@ -17,8 +17,10 @@ struct SlidesView: View {
                     .frame(height: 190)
             }
             Divider().overlay(Color.line)
-            Panel(model: model)
-                .frame(width: 250)
+            Group {
+                if model.isLive { LivePanel(model: model) } else { Panel(model: model) }
+            }
+            .frame(width: 250)
         }
     }
 }
@@ -39,12 +41,25 @@ struct TopBar: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 6).strokeBorder(typing ? Color.buzzRed : .clear)
                 )
-                .help("Click to rename the show")
+                .help(model.isLive ? "" : "Click to rename the show")
                 .onSubmit { typing = false }
-            Button("▶  Start") {}
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(true)
-                .help("Live mode comes with step 5")
+                .disabled(model.isLive)
+            if model.isLive {
+                Text("LIVE")
+                    .font(.system(size: 12, weight: .heavy))
+                    .foregroundColor(.onBuzzRed)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.buzzRedSoft))
+                Button("■  Stop") { model.stopLive() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .help("Close the beamer and go back to editing")
+            } else {
+                Button("▶  Start") { model.startLive() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(model.deck.slides.isEmpty)
+                    .help(model.deck.slides.isEmpty ? "Add slides first" : "Show the slides on the beamer and start the quiz")
+            }
         }
         .padding(.leading, 10)
         .padding(.trailing, 18)
@@ -232,11 +247,12 @@ struct BlockSettings: View {
                 NumberRow(title: "Points", unit: nil, value: block.points, step: 5, allowed: Block.pointsAllowed) {
                     model.setBlock(block.id, points: $0)
                 }
+                LockSetting(model: model, block: block)
                 Button("Remove Block") { model.removeBlock(block.id) }
                     .buttonStyle(OutlineButtonStyle())
                     .padding(.top, 4)
             } else if !model.deck.blocks.isEmpty {
-                Text("Click a block in the timeline to change its answer time and points.")
+                Text("Click a block in the timeline to change its answer time, points and lock.")
                     .hintStyle()
                     .padding(.top, 14)
             }
@@ -380,5 +396,32 @@ struct FileTable: NSViewRepresentable {
         @objc func doubleClicked(_ table: NSTableView) {
             if files.indices.contains(table.clickedRow) { add(files[table.clickedRow]) }
         }
+    }
+}
+
+/// What happens to a team that answered wrong.
+struct LockSetting: View {
+    @ObservedObject var model: AppModel
+    let block: Block
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("After a wrong answer").fontWeight(.semibold)
+            Picker("After a wrong answer", selection: Binding(
+                get: { block.lockSeconds != nil },
+                set: { timed in model.setLock(block.id, seconds: timed ? Block.lockSuggested : nil) }
+            )) {
+                Text("Locked until Reset").tag(false)
+                Text("Locked for a while").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.radioGroup)
+            if let seconds = block.lockSeconds {
+                NumberRow(title: "Locked for", unit: "s", value: seconds, step: 5, allowed: Block.lockAllowed) {
+                    model.setLock(block.id, seconds: $0)
+                }
+            }
+        }
+        .padding(.top, 6)
     }
 }
