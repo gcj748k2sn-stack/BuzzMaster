@@ -290,6 +290,7 @@ final class AppTests: XCTestCase {
     func testLockSettingOfABlock() throws {
         fill()
         model.addBlock(at: 1)
+        wait()  // otherwise undo takes back the block as well
         let id = try XCTUnwrap(model.selectedBlockID)
         XCTAssertNil(model.deck.block(id)?.lockSeconds, "until Reset unless changed")
         model.setLock(id, seconds: Block.lockSuggested)
@@ -380,7 +381,9 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(model.shows.count, 1)
         let info = FakeDrag(files: [photo], at: .zero)
         XCTAssertEqual(track?.draggingEntered(info), [])
-        XCTAssertFalse(model.undoManager?.canUndo ?? false)
+        model.undoManager?.undo()
+        XCTAssertEqual(pages, [0, 1, 2, 3], "nothing to undo while live")
+        XCTAssertEqual(model.deck.blocks.count, 1)
         model.stopLive()
         model.remove(0)
         XCTAssertEqual(pages, [1, 2, 3])
@@ -395,22 +398,30 @@ final class AppTests: XCTestCase {
         let id = try XCTUnwrap(model.selectedBlockID)
         model.setLock(id, seconds: 5)
         model.startLive()
+        /// Moves the clock on and lets the model look at it, as its timer does.
+        func later(_ seconds: TimeInterval) {
+            clock.now += seconds
+            model.tick()
+        }
         press(18)
-        clock.now += 0.05
-        wait(0.1)
+        later(0.05)
         XCTAssertEqual(model.round.answer?.team, 1)
-        clock.now += 15
-        wait(0.1)
-        XCTAssertNil(model.round.answer)
+        later(14.9)
+        XCTAssertEqual(model.round.answer?.team, 1)
+        later(0.1)
+        XCTAssertNil(model.round.answer, "time is up")
         press(18)
-        clock.now += 0.05
-        wait(0.1)
+        later(0.05)
         XCTAssertNil(model.round.answer, "locked for 5 seconds")
-        clock.now += 5
+        later(5)
         press(18)
-        clock.now += 0.05
-        wait(0.1)
+        later(0.05)
         XCTAssertEqual(model.round.answer?.team, 1, "the lock is over")
+        press(19)
+        later(0.05)
+        XCTAssertEqual(model.round.answer?.team, 1, "the others wait")
+        wait()
+        try picture("live-countdown")
     }
 
     func testClosingTheWindowStopsLive() throws {

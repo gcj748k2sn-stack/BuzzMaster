@@ -334,7 +334,8 @@ final class AppModel: ObservableObject {
     }
 
     /// Changes `round` only when something happens, so the window is not redrawn all the time.
-    private func tick() {
+    /// Called by a timer while live, and by tests.
+    func tick() {
         var next = round
         _ = next.update(now: clock())
         if next != round { round = next }
